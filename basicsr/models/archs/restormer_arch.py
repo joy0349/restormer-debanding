@@ -288,13 +288,6 @@ class GlobalRowContextModulator(nn.Module):
             nn.GELU()
         )
 
-        # Multi-scale dilated 1D vertical convolution branch
-        self.dilated_convs = nn.ModuleList([
-            nn.Conv2d(hidden_nc, hidden_nc, kernel_size=(7, 1), stride=1, padding=(3 * d, 0), dilation=(d, 1), bias=True)
-            for d in (1, 4, 16, 64)
-        ])
-        self.dilated_fuse = nn.Conv2d(hidden_nc * 4, hidden_nc, kernel_size=1, bias=True)
-
         self.to_affine = nn.Conv2d(hidden_nc, feat_dim * 2, kernel_size=1, bias=True)
         self.to_row_residual = nn.Conv2d(hidden_nc, out_channels, kernel_size=1, bias=True)
 
@@ -307,8 +300,6 @@ class GlobalRowContextModulator(nn.Module):
         )
 
         # Zero-init output projections for exact identity initialization when fine-tuning
-        nn.init.zeros_(self.dilated_fuse.weight)
-        nn.init.zeros_(self.dilated_fuse.bias)
         nn.init.zeros_(self.to_affine.weight)
         nn.init.zeros_(self.to_affine.bias)
         nn.init.zeros_(self.to_row_residual.weight)
@@ -316,68 +307,23 @@ class GlobalRowContextModulator(nn.Module):
 
     def forward(self, feat, base_img, row_osc, coherence=None):
         # base_img: (B, 4, H, W), row_osc: (B, 4, H, 1), coherence: (B, 1, H, 1)
-        # Use full-sensor global row mean if anchored to eliminate inter-strip exposure differences
-        g_mean = getattr(self, 'global_row_mean', None)
-        if g_mean is not None:
-            if g_mean.shape[-2] == base_img.shape[-2]:
-                patch_row_mean = g_mean
-            else:
-                h_target = base_img.shape[-2]
-                h_src = g_mean.shape[-2]
-                diff = h_target - h_src
-                if diff > 0:
-                    pad_top = diff // 2
-                    pad_bot = diff - pad_top
-                    if max(pad_top, pad_bot) < h_src:
-                        patch_row_mean = F.pad(g_mean, (0, 0, pad_top, pad_bot), mode='reflect')
-                    else:
-                        patch_row_mean = F.pad(g_mean, (0, 0, pad_top, pad_bot), mode='replicate')
-                else:
-                    patch_row_mean = F.interpolate(g_mean, size=(h_target, 1), mode='nearest')
-            if patch_row_mean.shape[0] != base_img.shape[0]:
-                patch_row_mean = patch_row_mean.expand(base_img.shape[0], -1, -1, -1)
-            if patch_row_mean.device != base_img.device or patch_row_mean.dtype != base_img.dtype:
-                patch_row_mean = patch_row_mean.to(device=base_img.device, dtype=base_img.dtype)
-        else:
-            patch_row_mean = base_img.mean(dim=-1, keepdim=True)
-
+        patch_row_mean = base_img.mean(dim=-1, keepdim=True)
         row_diff = patch_row_mean - row_osc
         if coherence is None:
             coherence = torch.ones_like(patch_row_mean[:, :1, :, :])
         row_inp = torch.cat([patch_row_mean, row_osc, row_diff, coherence], dim=1)
         h_ctx = self.row_encoder(row_inp)
 
-        # Multi-scale dilated 1D vertical convolution branch
-        dilated_feats = [conv(h_ctx) for conv in self.dilated_convs]
-        h_ctx = h_ctx + self.dilated_fuse(torch.cat(dilated_feats, dim=1))
-
         gamma, beta = self.to_affine(h_ctx).chunk(2, dim=1)
 
-        # Ringing-suppressed multi-scale vertical highpass (prevents window halo lobes)
-        h_dim = base_img.shape[-2]
-        h_odd = h_dim if h_dim % 2 == 1 else h_dim - 1
-        hp1 = base_img - _vertical_smooth_1d_2d(base_img, window=min(65, h_odd))
-        hp2 = base_img - _vertical_smooth_1d_2d(base_img, window=min(513, h_odd))
-        local_highpass = 0.08 * torch.tanh((0.5 * (hp1 + hp2)) / 0.08)
+        # Predict 2D spatial illumination mask A(x, y) in (B, 1, H, W)
+        local_highpass = base_img - _vertical_smooth_1d_2d(base_img, window=33)
         spatial_mask = self.spatial_mask_head(torch.cat([feat, local_highpass], dim=1))
 
         mod_feat = feat * (1.0 + spatial_mask * torch.tanh(gamma)) + spatial_mask * beta
         row_res_1d = self.to_row_residual(h_ctx)  # (B, 4, H, 1)
-
-        # Enforce zero low-frequency DC trend on row_res_1d
-        win_dc = min(1025, h_odd)
-        if win_dc >= 3:
-            row_res_1d = row_res_1d - _vertical_smooth_1d(row_res_1d, window=win_dc)
-
-        # Couple Gr and Gb channels on row_res_1d
-        g_coupled = 0.5 * (row_res_1d[:, 1:2] + row_res_1d[:, 2:3])
-        row_res_1d = torch.cat([row_res_1d[:, 0:1], g_coupled, g_coupled, row_res_1d[:, 3:4]], dim=1)
-
-        # Apply 1D row residual directly without collapsing to zero via uncalibrated spatial mask
-        # Gated only on extreme saturated highlights where luma > 0.90
-        luma = 0.25 * (base_img[:, 0:1] + base_img[:, 1:2] + base_img[:, 2:3] + base_img[:, 3:4])
-        sat_gate = torch.clamp((0.92 - luma) / 0.05, 0.0, 1.0)
-        row_res_2d = sat_gate * row_res_1d
+        row_res_2d = spatial_mask * row_res_1d    # (B, 4, H, W)
+        return mod_feat, row_res_2d, spatial_mask
         return mod_feat, row_res_2d, spatial_mask
 
 
@@ -568,41 +514,10 @@ class Restormer(nn.Module):
         else:
             delta = self.output(out_dec_level1) + row_res
             if self.preserve_exposure:
-                # Anchor scalar global DC offset to strictly prevent exposure drift.
-                # If a global DC anchor is set, apply that uniform anchor across all strips.
-                # Do NOT subtract strip-local mean during tiled inference, ensuring neighboring strips share an identical baseline.
-                if hasattr(self, 'global_dc_anchor') and self.global_dc_anchor is not None:
-                    delta = delta - self.global_dc_anchor
-                elif getattr(self, 'is_strip_inference', False):
-                    # In strip inference mode, preserve full-sensor baseline without strip-local drift
-                    pass
-                else:
-                    h_dim = delta.shape[-2]
-                    h_odd = h_dim if h_dim % 2 == 1 else h_dim - 1
-                    win_dc = min(1025, h_odd)
-                    if win_dc >= 65:
-                        delta = delta - _vertical_smooth_1d(delta.mean(dim=-1, keepdim=True), window=win_dc)
-                    else:
-                        delta = delta - delta.mean(dim=(-2, -1), keepdim=True)
+                # Anchor scalar global DC offset to strictly prevent exposure drift
+                delta = delta - delta.mean(dim=(-2, -1), keepdim=True)
 
             out_dec_level1 = base_img + delta
-
-            # Couple low-frequency Gr and Gb output residuals
-            if self.out_channels >= 4:
-                k_sz = min(17, min(h, w))
-                if k_sz % 2 == 0:
-                    k_sz -= 1
-                if k_sz >= 3:
-                    pad_k = k_sz // 2
-                    diff_g = out_dec_level1[:, 1:2] - out_dec_level1[:, 2:3]
-                    diff_g_pad = F.pad(diff_g, (0, 0, pad_k, pad_k), mode='reflect')
-                    low_diff_g = F.avg_pool2d(diff_g_pad, kernel_size=(k_sz, 1), stride=1, padding=0)
-                    out_dec_level1 = torch.cat([
-                        out_dec_level1[:, 0:1],
-                        out_dec_level1[:, 1:2] - 0.5 * low_diff_g,
-                        out_dec_level1[:, 2:3] + 0.5 * low_diff_g,
-                        out_dec_level1[:, 3:]
-                    ], dim=1)
 
         return out_dec_level1
 

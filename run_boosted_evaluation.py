@@ -41,7 +41,7 @@ def main():
         dual_pixel_task=False, use_checkpoint=True, directional_conv=True,
         use_global_context=True, preserve_exposure=True
     ).to(device)
-    model.load_state_dict(weights, strict=False)
+    model.load_state_dict(weights, strict=True)
     model.eval()
 
     print(f"\n=== Running Restormer Pipeline on {test_dng} (use_hybrid_wave={args.hybrid}) ===")
