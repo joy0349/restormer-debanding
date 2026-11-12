@@ -63,6 +63,46 @@ def calculate_psnr(img1,
     return 20. * np.log10(max_value / np.sqrt(mse))
 
 
+def calculate_psnr_channel(img1,
+                           img2,
+                           crop_border=0,
+                           channel=0,
+                           input_order='HWC'):
+    """Calculate PSNR for a specific channel (e.g. 0=R, 1=Gr, 2=Gb, 3=B in Bayer)."""
+    assert img1.shape == img2.shape, (
+        f'Image shapes are different: {img1.shape}, {img2.shape}.')
+    if type(img1) == torch.Tensor:
+        if len(img1.shape) == 4:
+            img1 = img1.squeeze(0)
+        img1 = img1.detach().cpu().numpy().transpose(1, 2, 0)
+    if type(img2) == torch.Tensor:
+        if len(img2.shape) == 4:
+            img2 = img2.squeeze(0)
+        img2 = img2.detach().cpu().numpy().transpose(1, 2, 0)
+
+    img1 = reorder_image(img1, input_order=input_order)
+    img2 = reorder_image(img2, input_order=input_order)
+    img1 = img1.astype(np.float64)
+    img2 = img2.astype(np.float64)
+
+    if crop_border != 0:
+        img1 = img1[crop_border:-crop_border, crop_border:-crop_border, ...]
+        img2 = img2[crop_border:-crop_border, crop_border:-crop_border, ...]
+
+    if img1.ndim == 3 and img1.shape[2] > channel:
+        c1 = img1[:, :, channel]
+        c2 = img2[:, :, channel]
+    else:
+        c1 = img1
+        c2 = img2
+
+    mse = np.mean((c1 - c2) ** 2)
+    if mse == 0:
+        return float('inf')
+    max_value = 1. if img1.max() <= 1 else 255.
+    return float(20. * np.log10(max_value / np.sqrt(mse)))
+
+
 def _ssim(img1, img2):
     """Calculate SSIM (structural similarity) for one channel images.
 

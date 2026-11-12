@@ -146,10 +146,15 @@ def imfrombytesDP(content, flag='color', float32=False):
     return img
 
 def padding(img_lq, img_gt, gt_size):
-    h, w, _ = img_lq.shape
+    if isinstance(gt_size, (list, tuple)):
+        gt_h, gt_w = gt_size
+    else:
+        gt_h = gt_w = gt_size
 
-    h_pad = max(0, gt_size - h)
-    w_pad = max(0, gt_size - w)
+    h, w = img_lq.shape[:2]
+
+    h_pad = max(0, gt_h - h)
+    w_pad = max(0, gt_w - w)
     
     if h_pad == 0 and w_pad == 0:
         return img_lq, img_gt

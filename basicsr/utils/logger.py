@@ -67,13 +67,17 @@ class MessageLogger():
 
         # other items, especially losses
         for k, v in log_vars.items():
-            message += f'{k}: {v:.4e} '
+            if isinstance(v, float):
+                message += f'{k}: {v:.4e} '
+            else:
+                message += f'{k}: {v} '
             # tensorboard logger
             if self.use_tb_logger and 'debug' not in self.exp_name:
-                if k.startswith('l_'):
-                    self.tb_logger.add_scalar(f'losses/{k}', v, current_iter)
-                else:
-                    self.tb_logger.add_scalar(k, v, current_iter)
+                if isinstance(v, (int, float)):
+                    if k.startswith('l_'):
+                        self.tb_logger.add_scalar(f'losses/{k}', v, current_iter)
+                    else:
+                        self.tb_logger.add_scalar(k, v, current_iter)
         self.logger.info(message)
 
 

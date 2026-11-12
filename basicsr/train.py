@@ -128,6 +128,9 @@ def create_train_val_dataloader(opt, logger):
 
 
 def main():
+    import os
+    os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
+
     # parse options, set distributed setting, set ramdom seed
     opt = parse_options(is_train=True)
 
@@ -143,7 +146,7 @@ def main():
         states = []
 
     resume_state = None
-    if len(states) > 0:
+    if opt['path'].get('auto_resume', True) and len(states) > 0:
         max_state_file = '{}.state'.format(max([int(x[0:-6]) for x in states]))
         resume_state = os.path.join(state_folder_path, max_state_file)
         opt['path']['resume_state'] = resume_state
@@ -207,7 +210,11 @@ def main():
     data_time, iter_time = time.time(), time.time()
     start_time = time.time()
 
-    # for epoch in range(start_epoch, total_epochs + 1):
+    # Memory cleanup before entering training loop
+    import gc
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     iters = opt['datasets']['train'].get('iters')
     batch_size = opt['datasets']['train'].get('batch_size_per_gpu')
@@ -215,9 +222,10 @@ def main():
     gt_size = opt['datasets']['train'].get('gt_size')
     mini_gt_sizes = opt['datasets']['train'].get('gt_sizes')
 
-    groups = np.array([sum(iters[0:i + 1]) for i in range(0, len(iters))])
-
-    logger_j = [True] * len(groups)
+    use_progressive = (iters is not None and mini_batch_sizes is not None and mini_gt_sizes is not None)
+    if use_progressive:
+        groups = np.array([sum(iters[0:i + 1]) for i in range(0, len(iters))])
+        logger_j = [True] * len(groups)
 
     scale = opt['scale']
 
@@ -237,39 +245,48 @@ def main():
             model.update_learning_rate(
                 current_iter, warmup_iter=opt['train'].get('warmup_iter', -1))
 
-            
-            ### ------Progressive learning ---------------------
-            j = ((current_iter>groups) !=True).nonzero()[0]
-            if len(j) == 0:
-                bs_j = len(groups) - 1
-            else:
-                bs_j = j[0]
-
-            mini_gt_size = mini_gt_sizes[bs_j]
-            mini_batch_size = mini_batch_sizes[bs_j]
-            
-            if logger_j[bs_j]:
-                logger.info('\n Updating Patch_Size to {} and Batch_Size to {} \n'.format(mini_gt_size, mini_batch_size*torch.cuda.device_count())) 
-                logger_j[bs_j] = False
-
             lq = train_data['lq']
             gt = train_data['gt']
 
-            if mini_batch_size < batch_size:
-                indices = random.sample(range(0, batch_size), k=mini_batch_size)
-                lq = lq[indices]
-                gt = gt[indices]
+            ### ------Progressive learning (if configured) -----
+            if use_progressive:
+                j = ((current_iter>groups) !=True).nonzero()[0]
+                if len(j) == 0:
+                    bs_j = len(groups) - 1
+                else:
+                    bs_j = j[0]
 
-            if mini_gt_size < gt_size:
-                x0 = int((gt_size - mini_gt_size) * random.random())
-                y0 = int((gt_size - mini_gt_size) * random.random())
-                x1 = x0 + mini_gt_size
-                y1 = y0 + mini_gt_size
-                lq = lq[:,:,x0:x1,y0:y1]
-                gt = gt[:,:,x0*scale:x1*scale,y0*scale:y1*scale]
+                mini_gt_size = mini_gt_sizes[bs_j]
+                mini_batch_size = mini_batch_sizes[bs_j]
+                
+                if logger_j[bs_j]:
+                    logger.info('\n Updating Patch_Size to {} and Batch_Size to {} \n'.format(mini_gt_size, mini_batch_size*torch.cuda.device_count())) 
+                    logger_j[bs_j] = False
+
+                if mini_batch_size < batch_size:
+                    indices = random.sample(range(0, batch_size), k=mini_batch_size)
+                    lq = lq[indices]
+                    gt = gt[indices]
+
+                if isinstance(gt_size, (list, tuple)):
+                    gt_h, gt_w = gt_size
+                else:
+                    gt_h = gt_w = gt_size
+
+                if isinstance(mini_gt_size, (list, tuple)):
+                    mini_h, mini_w = mini_gt_size
+                else:
+                    mini_h = mini_w = mini_gt_size
+
+                if mini_h < gt_h or mini_w < gt_w:
+                    x0 = int((gt_h - mini_h) * random.random())
+                    y0 = int((gt_w - mini_w) * random.random())
+                    x1 = x0 + mini_h
+                    y1 = y0 + mini_w
+                    lq = lq[:,:,x0:x1,y0:y1]
+                    gt = gt[:,:,x0*scale:x1*scale,y0*scale:y1*scale]
             ###-------------------------------------------
 
-            
             model.feed_train_data({'lq': lq, 'gt':gt})
             model.optimize_parameters(current_iter)
 
@@ -279,6 +296,9 @@ def main():
                 log_vars = {'epoch': epoch, 'iter': current_iter}
                 log_vars.update({'lrs': model.get_current_learning_rate()})
                 log_vars.update({'time': iter_time, 'data_time': data_time})
+                if torch.cuda.is_available():
+                    log_vars['vram_peak'] = f"{torch.cuda.max_memory_allocated() / (1024**2):.1f}MB"
+                    log_vars['vram_res'] = f"{torch.cuda.memory_reserved() / (1024**2):.1f}MB"
                 log_vars.update(model.get_current_log())
                 msg_logger(log_vars)
 
@@ -309,7 +329,7 @@ def main():
     logger.info(f'End of training. Time consumed: {consumed_time}')
     logger.info('Save the latest model.')
     model.save(epoch=-1, current_iter=-1)  # -1 stands for the latest
-    if opt.get('val') is not None:
+    if opt.get('val') is not None and val_loader is not None:
         model.validation(val_loader, current_iter, tb_logger,
                          opt['val']['save_img'])
     if tb_logger:

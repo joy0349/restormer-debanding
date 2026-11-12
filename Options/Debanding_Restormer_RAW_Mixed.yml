@@ -1,0 +1,129 @@
+# Restormer RAW DNG Debanding: Mixed Training (Paired Disk Files + On-The-Fly Synthetic)
+name: Debanding_Restormer_RAW_Mixed
+model_type: ImageCleanModel
+scale: 1
+num_gpu: 1
+manual_seed: 100
+
+datasets:
+  train:
+    name: TrainSet_RAW_DNG_Mixed
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/train/DNG/paired/clean    # Clean GT RAW DNGs (or place unpaired images here too!)
+    dataroot_lq: ./Datasets/train/DNG/paired/banded   # Banded LQ RAW DNGs (matched by basename or clean/banded suffix)
+    
+    # 50% chance of using real paired disk file, 50% chance of generating freshly randomized synthetic banding.
+    # Note: If an image in clean has no corresponding file in banded, it automatically falls back to synthetic!
+    synthetic_ratio: 0.5
+
+    geometric_augs: true
+    allow_rotation: false                            # Invariant to 8:1 vertical aspect ratio
+    auto_rotate_horizontal: true                    # Auto-detect portrait DNGs (H > W) and rotate to horizontal
+
+    # 8:1 Vertical Aspect Ratio Patch [H, W] in 4-channel unpacked Bayer space
+    gt_size: [256, 32]
+
+    # Dynamic Banding Randomization Options for the synthetic half
+    synthetic_banding_opts:
+      waveforms: ['sine', 'square', 'smoothed_square']
+      freq_range: [2.0, 32.0]     # Frequency in cycles per frame
+      amp_range: [0.1, 0.45]      # Peak modulation amplitude
+      duty_range: [0.3, 0.7]      # PWM duty cycle for square waves
+      chromatic_prob: 0.35        # Green-magenta phosphor lag probability
+
+    use_shuffle: true
+    num_worker_per_gpu: 4
+    batch_size_per_gpu: 4
+    dataset_enlarge_ratio: 1
+    prefetch_mode: ~
+
+  val:
+    name: ValSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/val/DNG/clean
+    dataroot_lq: ./Datasets/val/DNG/banded
+    synthetic_ratio: 0.0                             # Use fixed paired files for consistent validation metrics
+    gt_size: [256, 32]
+    geometric_augs: false
+
+network_g:
+  type: Restormer
+  inp_channels: 4     # 4 unpacked Bayer channels: R, Gr, Gb, B
+  out_channels: 4     # Restored 4 unpacked Bayer channels
+  dim: 48
+  num_blocks: [4, 6, 6, 8]
+  num_refinement_blocks: 4
+  heads: [1, 2, 4, 8]
+  ffn_expansion_factor: 2.66
+  bias: False
+  LayerNorm_type: BiasFree
+  dual_pixel_task: False
+  use_checkpoint: true   # Gradient checkpointing for maximum VRAM efficiency
+
+path:
+  pretrain_network_g: ~
+  strict_load_g: true
+  resume_state: ~
+
+train:
+  total_iter: 300000
+  warmup_iter: -1
+
+  # VRAM Efficiency Optimizations
+  use_amp: true       # Automatic Mixed Precision (FP16): 2x speedup + 50% activation VRAM savings
+  accum_iters: 2      # Gradient accumulation: 4 physical * 2 = 8 effective batch size
+  use_grad_clip: true
+
+  scheduler:
+    type: CosineAnnealingRestartCyclicLR
+    periods: [92000, 208000]
+    restart_weights: [1, 1]
+    eta_mins: [0.0003, 0.000001]
+
+  mixing_augs:
+    mixup: false
+    use_identity: true
+
+  optim_g:
+    type: AdamW
+    lr: !!float 3e-4
+    weight_decay: !!float 1e-4
+    betas: [0.9, 0.999]
+
+  # Losses: Combined Spatial L1 + Directional Banding FFT Loss
+  pixel_opt:
+    type: L1Loss
+    loss_weight: 1.0
+    reduction: mean
+
+  fft_opt:
+    type: BandingFFTLoss
+    loss_weight: 0.1
+    loss_weight_1d: 1.0   # 1D horizontal-scanline flicker harmonics penalty
+    loss_weight_2d: 0.5   # 2D spectral fidelity penalty
+    criterion: l1
+
+val:
+  window_size: 8
+  val_freq: !!float 4e3
+  save_img: false
+  use_image: false
+  max_minibatch: 4
+
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+
+logger:
+  print_freq: 100
+  save_checkpoint_freq: !!float 4e3
+  use_tb_logger: true
+  wandb:
+    project: ~
+    resume_id: ~
+
+dist_params:
+  backend: nccl
+  port: 29500

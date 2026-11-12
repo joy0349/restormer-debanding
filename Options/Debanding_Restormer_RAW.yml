@@ -1,0 +1,125 @@
+# General Settings
+name: Debanding_Restormer_RAW
+model_type: ImageCleanModel
+scale: 1
+num_gpu: 1  # 1 for local workstation / WSL2
+manual_seed: 100
+
+# Dataset and DataLoader Settings
+datasets:
+  train:
+    name: TrainSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/train/DNG/clean
+    dataroot_lq: ~   # Set path to pre-banded DNGs, or leave '~' for on-the-fly realistic synthetic banding
+    geometric_augs: true
+    allow_rotation: false  # Disables 90/270 degree rotation to preserve 8:1 vertical aspect ratio and horizontal scanline banding
+
+    # 8:1 Vertical Aspect Ratio Patch [H, W] in 4-channel unpacked Bayer space
+    # (corresponds to [512, 64] in full 2D CFA mosaic space)
+    gt_size: [256, 32]
+
+    # DataLoader memory optimization for WSL2
+    use_shuffle: true
+    num_worker_per_gpu: 4   # Never exceed 4 workers to prevent /dev/shm shared memory crashes in WSL2
+    batch_size_per_gpu: 4   # Physical batch size kept small for VRAM efficiency
+
+    dataset_enlarge_ratio: 1
+    prefetch_mode: ~
+
+  val:
+    name: ValSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/val/DNG/clean
+    dataroot_lq: ~
+    gt_size: [256, 32]
+    geometric_augs: false
+
+# Network Structure: Restormer with 4-Channel Unpacked Bayer CFA
+network_g:
+  type: Restormer
+  inp_channels: 4     # 4 unpacked Bayer channels: R, Gr, Gb, B
+  out_channels: 4     # Restored 4 unpacked Bayer channels
+  dim: 48
+  num_blocks: [4, 6, 6, 8]
+  num_refinement_blocks: 4
+  heads: [1, 2, 4, 8]
+  ffn_expansion_factor: 2.66
+  bias: False
+  LayerNorm_type: BiasFree
+  dual_pixel_task: False
+  use_checkpoint: true   # Enable gradient checkpointing to save ~65% VRAM on 8GB GPU
+  use_global_context: true
+  preserve_exposure: true
+
+# Path Settings
+path:
+  pretrain_network_g: ~
+  strict_load_g: true
+  resume_state: ~
+
+# Training Settings
+train:
+  total_iter: 300000
+  warmup_iter: -1
+
+  # VRAM Efficiency Optimizations
+  use_amp: true       # Automatic Mixed Precision (FP16): 2x speedup + 50% activation VRAM savings
+  accum_iters: 2      # Gradient accumulation: 4 physical * 2 = 8 effective batch size without extra VRAM
+  use_grad_clip: true
+
+  scheduler:
+    type: CosineAnnealingRestartCyclicLR
+    periods: [92000, 208000]
+    restart_weights: [1, 1]
+    eta_mins: [0.0003, 0.000001]
+
+  mixing_augs:
+    mixup: false      # Disabled to avoid blending inconsistent periodic banding frequencies
+    use_identity: true
+
+  optim_g:
+    type: AdamW
+    lr: !!float 3e-4
+    weight_decay: !!float 1e-4
+    betas: [0.9, 0.999]
+
+  # Losses: Combined Spatial L1 + Directional Banding FFT Loss
+  pixel_opt:
+    type: L1Loss
+    loss_weight: 1.0
+    reduction: mean
+
+  fft_opt:
+    type: BandingFFTLoss
+    loss_weight: 0.1
+    loss_weight_1d: 1.0   # High penalty for horizontal-scanline flicker harmonics
+    loss_weight_2d: 0.5   # 2D spectral fidelity penalty
+    criterion: l1
+
+# Validation Settings
+val:
+  window_size: 8
+  val_freq: !!float 4e3
+  save_img: false
+  use_image: false
+  max_minibatch: 4
+
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+
+# Logging Settings
+logger:
+  print_freq: 100
+  save_checkpoint_freq: !!float 4e3
+  use_tb_logger: true
+  wandb:
+    project: ~
+    resume_id: ~
+
+dist_params:
+  backend: nccl
+  port: 29500

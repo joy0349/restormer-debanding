@@ -1,0 +1,169 @@
+# Restormer RAW DNG Debanding: Stage 1 From-Scratch 40-Hour Pretraining (88,000 Iters)
+name: Debanding_Restormer_RAW_Scratch_40H
+model_type: ImageCleanModel
+scale: 1
+num_gpu: 1
+manual_seed: 100
+
+datasets:
+  train:
+    name: TrainSet_RAW_DNG_Scratch_40H
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/train/DNG/paired/clean
+    dataroot_lq: ./Datasets/train/DNG/paired/banded
+    dataroot_unpaired: ./Datasets/train/DNG/unpaired_clean
+    synthetic_ratio: 0.90                    # 90% synthetic (prevents overfitting current small paired set over 40h)
+    geometric_augs: true
+    intensity_aug: true                      # [0.8, 1.2] linear exposure scaling invariance
+    allow_rotation: false
+    auto_rotate_horizontal: true
+    use_global_context: true                 # 9-ch: 4 Bayer + 4 Regional Row Osc + 1 Row Coherence
+    align_paired_exposure: true
+    trend_window: 129
+
+    # 8:1 Vertical Aspect Ratio Patch [H, W] in 4-channel unpacked Bayer space
+    gt_size: [512, 64]
+
+    # Expanded Synthetic Distributions for 40-Hour (1M+ patches) Diversity
+    synthetic_banding_opts:
+      waveforms: ['sine', 'square', 'smoothed_square', 'triangle', 'sawtooth']
+      freq_range: [4.0, 96.0]                # 4 cycles (slow flicker) to 96 cycles (high-freq PWM)
+      amp_range: [0.015, 0.95]
+      identity_prob: 0.20                    # 20% clean-to-clean identity pairs (strict zero-residual anchor)
+      localized_prob: 0.65                   # 65% spatially localized 2D masks (spot, gradient, luma-keyed)
+      duty_range: [0.25, 0.75]
+      num_harmonics_range: [1, 3]            # Up to 3rd-order harmonic overtones for non-sinusoidal LED drivers
+      harmonic_decay: 0.45
+      chromatic_prob: 0.0
+      multi_freq_probs: [0.75, 0.18, 0.07]   # 75% single freq, 18% 2-freq beat, 7% 3-freq mixed lighting
+      row_noise_sigma_range: [0.0, 0.005]
+      gain_dependent_prob: 0.35
+      gain_floor: 0.05
+
+    use_shuffle: true
+    num_worker_per_gpu: 4
+    batch_size_per_gpu: 6                    # ~6.0GB VRAM peak with AMP + Checkpointing
+    pin_memory: true
+    dataset_enlarge_ratio: 1
+    prefetch_mode: ~
+
+  val:
+    name: ValSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/val/DNG/clean
+    dataroot_lq: ./Datasets/val/DNG/banded
+    synthetic_ratio: 0.0
+    gt_size: [512, 64]
+    geometric_augs: false
+    intensity_aug: false
+    use_global_context: true
+    align_paired_exposure: true
+    trend_window: 129
+
+network_g:
+  type: Restormer
+  inp_channels: 9
+  out_channels: 4
+  dim: 48
+  num_blocks: [4, 6, 6, 8]
+  num_refinement_blocks: 4
+  heads: [1, 2, 4, 8]
+  ffn_expansion_factor: 2.66
+  bias: False
+  LayerNorm_type: BiasFree
+  dual_pixel_task: False
+  use_checkpoint: true
+  directional_conv: true
+  use_global_context: true
+  preserve_exposure: true
+
+path:
+  pretrain_network_g: ~
+  strict_load_g: true
+  resume_state: experiments/Debanding_Restormer_RAW_Scratch_40H/training_states/30000.state
+
+train:
+  total_iter: 88000                          # 88,000 steps @ ~1.6s/iter = ~39.1 hours
+  warmup_iter: 2000                          # 2,000-step linear warmup (~53 mins)
+  ema_decay: 0.999                           # Maintains smooth EMA weights (params_ema)
+
+  use_amp: true
+  accum_iters: 2                             # 6 physical * 2 accum = 12 effective batch size
+  use_grad_clip: true
+
+  # 3-Cycle Cosine Annealing with Warm Restarts (Checkpoints peak at 28k, 60k, and 88k)
+  scheduler:
+    type: CosineAnnealingRestartCyclicLR
+    periods: [28000, 32000, 28000]
+    restart_weights: [1.0, 0.5, 0.2667]      # Peak LRs: 3.0e-4 -> 1.5e-4 -> 8.0e-5
+    eta_mins: [0.00001, 0.000005, 0.000001]
+
+  mixing_augs:
+    mixup: false
+    use_identity: true
+
+  optim_g:
+    type: AdamW
+    lr: !!float 3e-4
+    weight_decay: !!float 1e-4
+    betas: [0.9, 0.999]
+    use_8bit: true
+
+  pixel_opt:
+    type: CharbonnierLoss
+    loss_weight: 1.0
+    eps: !!float 1e-3
+
+  fft_opt:
+    type: BandingFFTLoss
+    loss_weight: 0.12
+    loss_weight_1d: 1.0
+    loss_weight_2d: 0.5
+    criterion: l1
+    freq_emphasis: bandpass
+    axis_mask_weight: 2.0
+    axis_mask_weight_w: 1.0
+    dc_weight: 1.0
+    warmup_iters: 3000
+
+  exposure_opt:
+    type: ExposureConsistencyLoss
+    loss_weight: 0.5
+    trend_window: 65
+
+val:
+  window_size: 8
+  val_freq: !!float 2.5e3
+  save_img: false
+  use_image: false
+  max_minibatch: 1
+
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+    psnr_r:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 0
+    psnr_gr:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 1
+    psnr_gb:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 2
+    psnr_b:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 3
+
+logger:
+  print_freq: 25
+  save_checkpoint_freq: !!float 2e3
+  use_tb_logger: true
+  wandb:
+    project: ~
+    resume_id: ~

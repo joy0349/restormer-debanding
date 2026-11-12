@@ -1,0 +1,153 @@
+# Restormer RAW DNG Debanding: Pure On-The-Fly Synthetic Training (Clean Images Only)
+name: Debanding_Restormer_RAW_Synthetic
+model_type: ImageCleanModel
+scale: 1
+num_gpu: 1
+manual_seed: 100
+
+datasets:
+  train:
+    name: TrainSet_RAW_DNG_Synthetic
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/train/DNG/unpaired_clean   # Unpaired clean DNG raw images
+    dataroot_lq: ~                                     # No LQ folder needed; generates on-the-fly
+    synthetic_ratio: 1.0                     # 100% on-the-fly randomized synthetic banding
+    geometric_augs: true
+    allow_rotation: false                    # Invariant to 8:1 vertical aspect ratio
+    auto_rotate_horizontal: true            # Auto-detect portrait DNGs (H > W) and rotate to horizontal
+
+    # 8:1 Vertical Aspect Ratio Patch [H, W] in 4-channel unpacked Bayer space (Option C: 512x64)
+    gt_size: [512, 64]
+
+    # Synthetic Banding Randomization Distributions (Sigma fp L 14-bit DNG: ~100ms readout)
+    synthetic_banding_opts:
+      waveforms: ['sine', 'square', 'smoothed_square']
+      freq_range: [8.0, 96.0]     # Frequency in cycles per frame: 8 cycles (80Hz AC) to 96 cycles (~1000Hz PWM LED)
+      amp_range: [0.0, 0.96]     # Amplitude range: 0.0 (identity/no banding) to 0.96 (near-black)
+      identity_prob: 0.15         # 15% pure clean-to-clean identity pairs to teach zero residual
+      duty_range: [0.3, 0.7]      # PWM duty cycle for square waves
+      chromatic_prob: 0.0         # 0.0: Removed chromatic phosphor / color changes
+      multi_freq_probs: [0.85, 0.10, 0.05] # 85% single frequency, 10% 2 frequencies, 5% 3 frequencies
+      row_noise_sigma_range: [0.0, 0.005] # Sensor row noise floor
+      gain_dependent_prob: 0.3    # Shadow-biased banding probability
+      gain_floor: 0.05            # Near-black floor in dark bands (strictly not complete black)
+
+    # DataLoader memory optimization for WSL2 / 8GB VRAM
+    use_shuffle: true
+    num_worker_per_gpu: 4
+    batch_size_per_gpu: 4         # Increased to 4 for faster training (~4GB VRAM)
+    pin_memory: true
+    dataset_enlarge_ratio: 1
+    prefetch_mode: ~
+
+  val:
+    name: ValSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/val/DNG/clean
+    dataroot_lq: ~
+    synthetic_ratio: 1.0
+    gt_size: [512, 64]
+    geometric_augs: false
+
+network_g:
+  type: Restormer
+  inp_channels: 4     # 4 unpacked Bayer channels: R, Gr, Gb, B
+  out_channels: 4     # Restored 4 unpacked Bayer channels
+  dim: 48
+  num_blocks: [4, 6, 6, 8]
+  num_refinement_blocks: 4
+  heads: [1, 2, 4, 8]
+  ffn_expansion_factor: 2.66
+  bias: False
+  LayerNorm_type: BiasFree
+  dual_pixel_task: False
+  use_checkpoint: true   # Enabled gradient checkpointing for 512x64 patch size VRAM feasibility
+  directional_conv: true # Anisotropic 1x3 + 3x1 depthwise convs for debanding
+
+path:
+  pretrain_network_g: ~
+  strict_load_g: true
+  resume_state: experiments/Debanding_Restormer_RAW_Synthetic/training_states/28000.state
+
+train:
+  total_iter: 35000   # 35,000 steps @ ~0.82s/step = exact 8.0 hours completion time
+  warmup_iter: -1
+
+  # VRAM Efficiency Optimizations
+  use_amp: true       # Automatic Mixed Precision (FP16): 2x speedup + 50% activation VRAM savings
+  accum_iters: 2      # 2 * 4 physical batch size = 8 effective batch size
+  use_grad_clip: true
+
+  scheduler:
+    type: CosineAnnealingRestartCyclicLR
+    periods: [10000, 25000]
+    restart_weights: [1, 1]
+    eta_mins: [0.0003, 0.000001]
+
+  mixing_augs:
+    mixup: false
+    use_identity: true
+
+  optim_g:
+    type: AdamW
+    lr: !!float 3e-4
+    weight_decay: !!float 1e-4
+    betas: [0.9, 0.999]
+    use_8bit: true    # 8-bit AdamW via bitsandbytes (saves ~150MB VRAM)
+
+  # Losses: Combined Spatial L1 + Directional Banding FFT Loss
+  pixel_opt:
+    type: L1Loss
+    loss_weight: 1.0
+    reduction: mean
+
+  fft_opt:
+    type: BandingFFTLoss
+    loss_weight: 0.1
+    loss_weight_1d: 1.0   # 1D horizontal-scanline flicker harmonics penalty
+    loss_weight_2d: 0.5   # 2D spectral fidelity penalty
+    criterion: l1
+    freq_emphasis: linear # De-emphasize DC, upweight banding harmonics
+    axis_mask_weight: 2.0 # 2x weight on u=0/v=0 Fourier axes
+    warmup_iters: 2500    # Warmup FFT loss over first 2500 iters to avoid early gradient conflicts
+
+val:
+  window_size: 8
+  val_freq: !!float 2.5e3
+  save_img: false
+  use_image: false
+  max_minibatch: 1        # Reduced from 4 to prevent validation OOM spikes
+
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+    psnr_r:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 0
+    psnr_gr:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 1
+    psnr_gb:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 2
+    psnr_b:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 3
+
+logger:
+  print_freq: 20
+  save_checkpoint_freq: !!float 1e3
+  use_tb_logger: true
+  wandb:
+    project: ~
+    resume_id: ~
+
+dist_params:
+  backend: nccl
+  port: 29500

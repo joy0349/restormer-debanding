@@ -87,6 +87,12 @@ Training and Testing instructions for Deraining, Motion Deblurring, Defocus Debl
     <td align="center"><a href="Denoising/README.md#evaluation-1">Link</a></td>
     <td align="center"><a href="https://drive.google.com/file/d/1CsEiN6R0hlmEoSTyy48nnhfF06P5aRR7/view?usp=sharing">Download</a></td>
   </tr>
+  <tr>
+    <td>RAW DNG Debanding</td>
+    <td align="center"><a href="README_DEBANDING.md#4-step-by-step-training-instructions">Link</a></td>
+    <td align="center"><a href="README_DEBANDING.md#7-testing--verification">Link</a></td>
+    <td align="center"><a href="README_DEBANDING.md">Guide</a></td>
+  </tr>
 </table>
 
 ## Results

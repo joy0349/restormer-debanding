@@ -51,29 +51,44 @@ class Dataset_PairedImage(data.Dataset):
         self.mean = opt['mean'] if 'mean' in opt else None
         self.std = opt['std'] if 'std' in opt else None
         
-        self.gt_folder, self.lq_folder = opt['dataroot_gt'], opt['dataroot_lq']
+        self.gt_folder, self.lq_folder = opt['dataroot_gt'], opt.get('dataroot_lq', None)
         if 'filename_tmpl' in opt:
             self.filename_tmpl = opt['filename_tmpl']
         else:
             self.filename_tmpl = '{}'
 
+        # Synthetic banding ratio: 1.0 = pure synthetic, 0.0 = pure paired, (0, 1) = mix of both
+        if not self.lq_folder:
+            self.synthetic_ratio = 1.0
+        else:
+            self.synthetic_ratio = float(opt.get('synthetic_ratio', 0.0))
+
+        self.synth_opts = opt.get('synthetic_banding_opts', {})
+        self.synth_waveforms = self.synth_opts.get('waveforms', ['sine', 'square', 'smoothed_square'])
+        self.synth_freq_range = tuple(self.synth_opts.get('freq_range', (2.0, 32.0)))
+        self.synth_amp_range = tuple(self.synth_opts.get('amp_range', (0.1, 0.45)))
+        self.synth_duty_range = tuple(self.synth_opts.get('duty_range', (0.3, 0.7)))
+
+        effective_lq_folder = self.lq_folder if self.lq_folder else self.gt_folder
+
         if self.io_backend_opt['type'] == 'lmdb':
-            self.io_backend_opt['db_paths'] = [self.lq_folder, self.gt_folder]
+            self.io_backend_opt['db_paths'] = [effective_lq_folder, self.gt_folder]
             self.io_backend_opt['client_keys'] = ['lq', 'gt']
             self.paths = paired_paths_from_lmdb(
-                [self.lq_folder, self.gt_folder], ['lq', 'gt'])
+                [effective_lq_folder, self.gt_folder], ['lq', 'gt'])
         elif 'meta_info_file' in self.opt and self.opt[
                 'meta_info_file'] is not None:
             self.paths = paired_paths_from_meta_info_file(
-                [self.lq_folder, self.gt_folder], ['lq', 'gt'],
+                [effective_lq_folder, self.gt_folder], ['lq', 'gt'],
                 self.opt['meta_info_file'], self.filename_tmpl)
         else:
             self.paths = paired_paths_from_folder(
-                [self.lq_folder, self.gt_folder], ['lq', 'gt'],
+                [effective_lq_folder, self.gt_folder], ['lq', 'gt'],
                 self.filename_tmpl)
 
         if self.opt['phase'] == 'train':
             self.geometric_augs = opt['geometric_augs']
+            self.allow_rotation = opt.get('allow_rotation', True)
 
     def __getitem__(self, index):
         if self.file_client is None:
@@ -91,12 +106,34 @@ class Dataset_PairedImage(data.Dataset):
         except:
             raise Exception("gt path {} not working".format(gt_path))
 
-        lq_path = self.paths[index]['lq_path']
-        img_bytes = self.file_client.get(lq_path, 'lq')
-        try:
-            img_lq = imfrombytes(img_bytes, float32=True)
-        except:
-            raise Exception("lq path {} not working".format(lq_path))
+        use_synthetic = False
+        if self.opt['phase'] == 'train' and self.synthetic_ratio > 0.0:
+            use_synthetic = (self.synthetic_ratio >= 1.0) or (random.random() < self.synthetic_ratio) or (self.lq_folder is None)
+
+        if use_synthetic:
+            from synthetic_banding import BandingConfig, apply_banding_to_raw
+            lq_path = gt_path
+            waveform = random.choice(self.synth_waveforms)
+            freq = random.uniform(self.synth_freq_range[0], self.synth_freq_range[1])
+            amp = random.uniform(self.synth_amp_range[0], self.synth_amp_range[1])
+            shift = random.uniform(0.0, 2.0 * np.pi)
+            duty = random.uniform(self.synth_duty_range[0], self.synth_duty_range[1])
+            cfg = BandingConfig(
+                waveform=waveform,
+                frequency=freq,
+                amplitude=amp,
+                shift=shift,
+                duty_cycle=duty,
+                orientation='horizontal'
+            )
+            img_lq = apply_banding_to_raw(img_gt, cfg, black_level=0.0, white_level=1.0)
+        else:
+            lq_path = self.paths[index]['lq_path']
+            img_bytes = self.file_client.get(lq_path, 'lq')
+            try:
+                img_lq = imfrombytes(img_bytes, float32=True)
+            except:
+                raise Exception("lq path {} not working".format(lq_path))
 
         # augmentation for training
         if self.opt['phase'] == 'train':
@@ -110,7 +147,7 @@ class Dataset_PairedImage(data.Dataset):
 
             # flip, rotation augmentations
             if self.geometric_augs:
-                img_gt, img_lq = random_augmentation(img_gt, img_lq)
+                img_gt, img_lq = random_augmentation(img_gt, img_lq, allow_rotation=self.allow_rotation)
             
         # BGR to RGB, HWC to CHW, numpy to tensor
         img_gt, img_lq = img2tensor([img_gt, img_lq],

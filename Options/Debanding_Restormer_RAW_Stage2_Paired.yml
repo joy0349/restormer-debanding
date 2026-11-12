@@ -1,0 +1,170 @@
+# Restormer RAW DNG Debanding: Stage 2 Real-Paired Calibration (Post-40H Data Collection)
+name: Debanding_Restormer_RAW_Stage2_Paired
+model_type: ImageCleanModel
+scale: 1
+num_gpu: 1
+manual_seed: 100
+
+datasets:
+  train:
+    name: TrainSet_RAW_DNG_Stage2
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/train/DNG/paired/clean
+    dataroot_lq: ./Datasets/train/DNG/paired/banded
+    dataroot_unpaired: ./Datasets/train/DNG/unpaired_clean
+    synthetic_ratio: 0.45                    # 55% Real Paired Sensor Data + 45% Localized Synthetic Regularization
+    geometric_augs: true                     # Horizontal flip, vertical mirroring, and 180° rotation
+    allow_vflip: true                        # Allow vertical mirroring (top-to-bottom)
+    allow_rot180: true                       # Allow 180-degree rotation (rot180)
+    intensity_aug: false                     # Disabled in Stage 2 to preserve exact real sensor noise/pedestal statistics
+    auto_rotate_horizontal: true
+    use_global_context: true
+    align_paired_exposure: true
+    trend_window: 129
+    patch_overlap: 0.15                      # Slices overlapping patches with ~15% boundary overlap across 61MP sensor
+
+    # 8:1 Vertical Aspect Ratio Patch [H, W] in 4-channel unpacked Bayer space (1536x192 in 2D Bayer space)
+    gt_size: [768, 96]
+
+    synthetic_banding_opts:
+      waveforms: ['sine', 'square', 'smoothed_square', 'triangle']
+      freq_range: [4.0, 96.0]
+      amp_range: [0.015, 0.90]
+      identity_prob: 0.25                    # Boosted to 25% clean identity during fine-tuning
+      localized_prob: 0.65
+      duty_range: [0.25, 0.75]
+      num_harmonics_range: [1, 3]
+      harmonic_decay: 0.45
+      chromatic_prob: 0.0
+      multi_freq_probs: [0.80, 0.15, 0.05]
+      row_noise_sigma_range: [0.0, 0.005]
+      gain_dependent_prob: 0.35
+      gain_floor: 0.05
+
+    use_shuffle: true
+    num_worker_per_gpu: 4
+    batch_size_per_gpu: 3                    # Scaled from 6 to 3 for increased 768x96 patch size on 8GB GPU
+    pin_memory: true
+    dataset_enlarge_ratio: 1
+    prefetch_mode: ~
+
+  val:
+    name: ValSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/val/DNG/clean
+    dataroot_lq: ./Datasets/val/DNG/banded
+    synthetic_ratio: 0.0
+    gt_size: [768, 96]
+    geometric_augs: false
+    intensity_aug: false
+    use_global_context: true
+    align_paired_exposure: true
+    trend_window: 129
+
+network_g:
+  type: Restormer
+  inp_channels: 9
+  out_channels: 4
+  dim: 48
+  num_blocks: [4, 6, 6, 8]
+  num_refinement_blocks: 4
+  heads: [1, 2, 4, 8]
+  ffn_expansion_factor: 2.66
+  bias: False
+  LayerNorm_type: BiasFree
+  dual_pixel_task: False
+  use_checkpoint: true
+  directional_conv: true
+  use_global_context: true
+  preserve_exposure: true
+
+path:
+  pretrain_network_g: experiments/Debanding_Restormer_RAW_Scratch_40H/models/net_g_latest.pth
+  param_key: params_ema                      # Load the smoothed EMA weights from the 40-hour Stage 1 run
+  strict_load_g: true
+  resume_state: experiments/Debanding_Restormer_RAW_Stage2_Paired/training_states/13500.state
+
+train:
+  total_iter: 18000                          # ~8.0 hours calibration pass on expanded real paired dataset
+  warmup_iter: 500
+  ema_decay: 0.999
+
+  use_amp: true
+  accum_iters: 4                             # 3 x 4 = Effective Batch Size 12 (exact match to Stage 1 gradient dynamics)
+  use_grad_clip: true
+
+  scheduler:
+    type: CosineAnnealingRestartLR
+    periods: [18000]
+    restart_weights: [1]
+    eta_min: !!float 1e-6
+
+  mixing_augs:
+    mixup: false
+    use_identity: true
+
+  optim_g:
+    type: AdamW
+    lr: !!float 5e-5                         # Low fine-tuning LR to preserve Stage 1 spatial-spectral priors
+    weight_decay: !!float 1e-4
+    betas: [0.9, 0.999]
+    use_8bit: true
+
+  pixel_opt:
+    type: L1Loss
+    loss_weight: 1.0
+    reduction: mean
+
+  fft_opt:
+    type: BandingFFTLoss
+    loss_weight: 0.10
+    loss_weight_1d: 1.0
+    loss_weight_2d: 0.5
+    criterion: l1
+    freq_emphasis: bandpass
+    axis_mask_weight: 2.0
+    axis_mask_weight_w: 1.0
+    dc_weight: 1.0
+    warmup_iters: 200
+
+  exposure_opt:
+    type: ExposureConsistencyLoss
+    loss_weight: 0.5
+    trend_window: 65
+
+val:
+  window_size: 8
+  val_freq: !!float 1.5e3
+  save_img: false
+  use_image: false
+  max_minibatch: 1
+
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+    psnr_r:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 0
+    psnr_gr:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 1
+    psnr_gb:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 2
+    psnr_b:
+      type: calculate_psnr_channel
+      crop_border: 0
+      channel: 3
+
+logger:
+  print_freq: 20
+  save_checkpoint_freq: !!float 1.5e3
+  use_tb_logger: true
+  wandb:
+    project: ~
+    resume_id: ~

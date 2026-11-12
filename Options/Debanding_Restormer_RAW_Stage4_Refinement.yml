@@ -1,0 +1,141 @@
+# ------------------------------------------------------------------------
+# Stage 4 Restormer RAW Debanding: Targeted Refinement for Residual Banding
+# Target Hardware: RTX 4070 Laptop GPU (8GB VRAM)
+# Pretrained initialization: experiments/milestones/net_g_major_milestone_latest.pth
+# ------------------------------------------------------------------------
+
+name: Debanding_Restormer_RAW_Stage4_Refinement
+model_type: ImageCleanModel
+scale: 1
+num_gpu: 1
+manual_seed: 42
+
+datasets:
+  train:
+    name: TrainSet_RAW_DNG_Stage4_Refinement
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/train/DNG/paired/clean
+    dataroot_lq: ./Datasets/train/DNG/paired/banded
+    synthetic_ratio: 0.35
+    gt_size: [3168, 48]         # Full sensor height slices
+    trend_window: 1025          # Preserves 90%+ energy for waves up to 1500 rows
+    auto_rotate_horizontal: true
+    use_global_context: true
+    align_paired_exposure: true
+    geometric_augs: true
+    allow_vflip: true
+    allow_rot180: true
+    intensity_aug: false
+
+    use_shuffle: true
+    num_worker_per_gpu: 4
+    batch_size_per_gpu: 1       # Peak VRAM: ~4.5 GB on RTX 4070
+    pin_memory: true
+    dataset_enlarge_ratio: 1
+
+  val:
+    name: ValSet_RAW_DNG
+    type: Dataset_DNG_Paired
+    dataroot_gt: ./Datasets/val/DNG/clean
+    dataroot_lq: ./Datasets/val/DNG/banded
+    synthetic_ratio: 0.0
+    gt_size: [3168, 48]
+    trend_window: 1025
+    auto_rotate_horizontal: true
+    use_global_context: true
+    align_paired_exposure: true
+    geometric_augs: false
+    intensity_aug: false
+
+network_g:
+  type: Restormer
+  inp_channels: 9
+  out_channels: 4
+  dim: 48
+  num_blocks: [4, 6, 6, 8]
+  num_refinement_blocks: 4
+  heads: [1, 2, 4, 8]
+  ffn_expansion_factor: 2.66
+  bias: False
+  LayerNorm_type: BiasFree
+  dual_pixel_task: False
+  use_checkpoint: true
+  directional_conv: true
+  use_global_context: true
+  preserve_exposure: true
+
+path:
+  pretrain_network_g: experiments/milestones/net_g_major_milestone_latest.pth
+  param_key: params_ema
+  strict_load_g: true
+  resume_state: ~
+
+train:
+  total_iter: 20000            # Deep extended convergence pass (~5.3h)
+  warmup_iter: 200
+  ema_decay: 0.999
+  use_amp: true
+  accum_iters: 8               # 1 physical BS * 8 accumulation = Effective Batch Size 8
+  use_grad_clip: true
+
+  scheduler:
+    type: CosineAnnealingRestartLR
+    periods: [20000]
+    restart_weights: [1]
+    eta_min: !!float 2.5e-7
+
+  mixing_augs:
+    mixup: false
+    use_identity: true
+
+  optim_g:
+    type: AdamW
+    lr: !!float 1.5e-5         # Refined learning rate decaying smoothly to 2.5e-7
+    weight_decay: !!float 1e-4
+    betas: [0.9, 0.999]
+
+  pixel_opt:
+    type: L1Loss
+    loss_weight: 1.0
+
+  fft_opt:
+    type: BandingFFTLoss
+    loss_weight: 0.12          # Frequency penalty on residual harmonics
+    loss_weight_1d: 1.0
+    loss_weight_2d: 0.5
+    criterion: l1
+    freq_emphasis: bandpass
+    axis_mask_weight: 2.0
+    axis_mask_weight_w: 1.0
+    dc_weight: 1.0
+
+  exposure_opt:
+    type: ExposureConsistencyLoss
+    loss_weight: 0.5
+    trend_window: 1025
+
+  flat_region_opt:
+    type: FlatRegionResidualLoss
+    loss_weight: 0.8
+    alpha: 20.0
+
+  curvature_opt:
+    type: VerticalCurvatureLoss
+    loss_weight: 0.3
+
+val:
+  val_freq: !!float 1000
+  save_img: false
+  metrics:
+    psnr:
+      type: calculate_psnr
+      crop_border: 0
+      test_y_channel: false
+
+logger:
+  print_freq: 50
+  save_checkpoint_freq: !!float 1000
+  use_tb_logger: true
+  wandb:
+    project: ~
+    resume_id: ~
