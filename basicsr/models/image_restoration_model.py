@@ -358,6 +358,7 @@ class ImageCleanModel(BaseModel):
             del self.output
 
         if self.ema_decay > 0 and (current_iter % self.accum_iters == 0):
+            self.model_ema(decay=self.ema_decay)
     def pad_test(self, window_size):        
         scale = self.opt.get('scale', 1)
         mod_pad_h, mod_pad_w = 0, 0
