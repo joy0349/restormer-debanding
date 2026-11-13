@@ -43,8 +43,7 @@ def main():
     model.load_state_dict(weights, strict=True)
     model.eval()
 
-    print(f"
-=== Running Boosted Debanding Pipeline on {test_dng} (use_hybrid_wave={args.hybrid}) ===")
+    print(f"\n=== Running Boosted Debanding Pipeline on {test_dng} (use_hybrid_wave={args.hybrid}) ===")
     t0 = time.time()
     rgb_in, rgb_out, orient = restore_dng_boosted(test_dng, model, use_hybrid_wave=args.hybrid)
     print(f"Full image restoration complete in {time.time()-t0:.2f}s!")
