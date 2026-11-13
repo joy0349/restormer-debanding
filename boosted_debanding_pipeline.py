@@ -14,7 +14,8 @@ from basicsr.data.dng_dataset import (
     unpack_bayer_to_4ch,
     pack_4ch_to_bayer,
     rotate_cfa_90cw,
-    smooth_1d_vertical
+    smooth_1d_vertical,
+    save_dng_raw
 )
 
 def demosaic_4ch_to_rgb(four_ch: np.ndarray) -> np.ndarray:
@@ -156,7 +157,8 @@ def run_boosted_restormer_inference(
 def restore_dng_boosted(
     dng_path: str,
     model: torch.nn.Module,
-    use_hybrid_wave: bool = True
+    use_hybrid_wave: bool = False,
+    output_dng_path: Optional[str] = None
 ) -> Tuple[np.ndarray, np.ndarray, int]:
     """Full-frame boosted restoration pipeline with EXIF orientation awareness."""
     # Check EXIF orientation
@@ -187,6 +189,22 @@ def restore_dng_boosted(
 
     # Step 2: Deep Restormer Refinement (Wide-Strip Seamless Inference)
     unp_restored = run_boosted_restormer_inference(model, unp_stage1, strip_w=512, overlap_w=96)
+
+    # Optional: Save restored RAW DNG file preserving original calibration and EXIF metadata
+    if output_dng_path:
+        print(f"Saving restored RAW DNG to {output_dng_path}...")
+        restored_bayer = pack_4ch_to_bayer(unp_restored, pattern=pat)
+        denom = max(wl - bl, 1.0)
+        restored_uint16 = np.clip(restored_bayer * denom + bl, 0, 65535).astype(np.uint16)
+        save_dng_raw(
+            output_dng_path,
+            restored_uint16,
+            reference_dng_path=dng_path,
+            black_level=bl,
+            white_level=wl,
+            cfa_pattern=pat,
+            orientation=orientation
+        )
 
     # Step 3: Demosaic to RGB
     rgb_in = demosaic_4ch_to_rgb(unp_native)
