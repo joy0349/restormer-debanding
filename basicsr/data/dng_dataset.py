@@ -299,7 +299,7 @@ def compute_regional_row_osc_4ch(
 def compute_row_coherence_profile(
     lq_4ch: np.ndarray,
     reg_osc_slice: np.ndarray,
-    trend_window: int = 513
+    trend_window: int = 65
 ) -> np.ndarray:
     """Compute per-row local-to-regional banding coherence score in [0, 1] of shape (H_p, 1).
 

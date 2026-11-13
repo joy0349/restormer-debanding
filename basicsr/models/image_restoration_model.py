@@ -161,44 +161,9 @@ class ImageCleanModel(BaseModel):
         else:
             self.cri_exp = None
 
-        if train_opt.get('flat_region_opt'):
-            flat_opt = deepcopy(train_opt['flat_region_opt'])
-            flat_type = flat_opt.pop('type')
-            cri_flat_cls = getattr(loss_module, flat_type)
-            self.cri_flat = cri_flat_cls(**flat_opt).to(self.device)
-        else:
-            self.cri_flat = None
-
-        if train_opt.get('curvature_opt'):
-            curv_opt = deepcopy(train_opt['curvature_opt'])
-            curv_type = curv_opt.pop('type')
-            cri_curv_cls = getattr(loss_module, curv_type)
-            self.cri_curv = cri_curv_cls(**curv_opt).to(self.device)
-        else:
-            self.cri_curv = None
-
-        if train_opt.get('scanline_opt'):
-            scanline_opt = deepcopy(train_opt['scanline_opt'])
-            scanline_type = scanline_opt.pop('type')
-            cri_scanline_cls = getattr(loss_module, scanline_type)
-            self.cri_scanline = cri_scanline_cls(**scanline_opt).to(self.device)
-        else:
-            self.cri_scanline = None
-
-        if train_opt.get('chromatic_opt'):
-            chromatic_opt = deepcopy(train_opt['chromatic_opt'])
-            chromatic_type = chromatic_opt.pop('type')
-            cri_chromatic_cls = getattr(loss_module, chromatic_type)
-            self.cri_chromatic = cri_chromatic_cls(**chromatic_opt).to(self.device)
-            self.chromatic_weight = float(train_opt['chromatic_opt'].get('loss_weight', 1.0))
-        else:
-            self.cri_chromatic = None
-            self.chromatic_weight = 0.0
-
         # AMP and Gradient Accumulation settings for VRAM efficiency
         self.use_amp = train_opt.get('use_amp', False)
         self.accum_iters = train_opt.get('accum_iters', 1)
-        self.grad_clip_norm = float(train_opt.get('grad_clip_norm', 0.5))
         if self.use_amp:
             try:
                 self.scaler = torch.amp.GradScaler('cuda')
@@ -334,34 +299,6 @@ class ImageCleanModel(BaseModel):
                     loss_dict['l_exp'] = l_exp
                     l_total = l_total + l_exp
 
-                if self.cri_flat is not None:
-                    l_flat = 0.
-                    for pred in preds:
-                        l_flat += self.cri_flat(pred, self.gt)
-                    loss_dict['l_flat'] = l_flat
-                    l_total = l_total + l_flat
-
-                if self.cri_curv is not None:
-                    l_curv = 0.
-                    for pred in preds:
-                        l_curv += self.cri_curv(pred, self.gt)
-                    loss_dict['l_curv'] = l_curv
-                    l_total = l_total + l_curv
-
-                if self.cri_scanline is not None:
-                    l_scanline = 0.
-                    for pred in preds:
-                        l_scanline += self.cri_scanline(pred, self.gt)
-                    loss_dict['l_scanline'] = l_scanline
-                    l_total = l_total + l_scanline
-
-                if self.cri_chromatic is not None:
-                    l_chromatic = 0.
-                    for pred in preds:
-                        l_chromatic += self.cri_chromatic(pred, self.gt)
-                    loss_dict['l_chromatic'] = l_chromatic
-                    l_total = l_total + l_chromatic
-
                 if self.accum_iters > 1:
                     l_total = l_total / self.accum_iters
 
@@ -370,7 +307,7 @@ class ImageCleanModel(BaseModel):
             if current_iter % self.accum_iters == 0:
                 if self.opt['train']['use_grad_clip']:
                     self.scaler.unscale_(self.optimizer_g)
-                    torch.nn.utils.clip_grad_norm_(self.net_g.parameters(), self.grad_clip_norm)
+                    torch.nn.utils.clip_grad_norm_(self.net_g.parameters(), 0.01)
                 self.scaler.step(self.optimizer_g)
                 self.scaler.update()
 
@@ -402,34 +339,6 @@ class ImageCleanModel(BaseModel):
                 loss_dict['l_exp'] = l_exp
                 l_total = l_total + l_exp
 
-            if self.cri_flat is not None:
-                l_flat = 0.
-                for pred in preds:
-                    l_flat += self.cri_flat(pred, self.gt)
-                loss_dict['l_flat'] = l_flat
-                l_total = l_total + l_flat
-
-            if self.cri_curv is not None:
-                l_curv = 0.
-                for pred in preds:
-                    l_curv += self.cri_curv(pred, self.gt)
-                loss_dict['l_curv'] = l_curv
-                l_total = l_total + l_curv
-
-            if self.cri_scanline is not None:
-                l_scanline = 0.
-                for pred in preds:
-                    l_scanline += self.cri_scanline(pred, self.gt)
-                loss_dict['l_scanline'] = l_scanline
-                l_total = l_total + l_scanline
-
-            if self.cri_chromatic is not None:
-                l_chromatic = 0.
-                for pred in preds:
-                    l_chromatic += self.cri_chromatic(pred, self.gt)
-                loss_dict['l_chromatic'] = l_chromatic
-                l_total = l_total + l_chromatic
-
             if self.accum_iters > 1:
                 l_total = l_total / self.accum_iters
 
@@ -437,7 +346,7 @@ class ImageCleanModel(BaseModel):
 
             if current_iter % self.accum_iters == 0:
                 if self.opt['train']['use_grad_clip']:
-                    torch.nn.utils.clip_grad_norm_(self.net_g.parameters(), self.grad_clip_norm)
+                    torch.nn.utils.clip_grad_norm_(self.net_g.parameters(), 0.01)
                 self.optimizer_g.step()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
@@ -449,8 +358,6 @@ class ImageCleanModel(BaseModel):
             del self.output
 
         if self.ema_decay > 0 and (current_iter % self.accum_iters == 0):
-            self.model_ema(decay=self.ema_decay)
-
     def pad_test(self, window_size):        
         scale = self.opt.get('scale', 1)
         mod_pad_h, mod_pad_w = 0, 0
