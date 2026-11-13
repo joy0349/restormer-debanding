@@ -52,8 +52,8 @@ def main():
     im_out = Image.fromarray(rgb_out)
 
     # Save full individual images
-    im_in.save(f"f"{out_dir}/{stem}_boosted_input_upright.png", quality=95)
-    im_out.save(f"f"{out_dir}/{stem}_boosted_output_upright.png", quality=95)
+    im_in.save(f"{out_dir}/{stem}_boosted_input_upright.png", quality=95)
+    im_out.save(f"{out_dir}/{stem}_boosted_output_upright.png", quality=95)
 
     # 1. Full-Image Side-by-Side Upright Composite
     target_h = 1600
@@ -96,7 +96,7 @@ def main():
     draw.text((x1 + 10, 52), "Physical 1D Wave Neutralizer + Wide-Strip Seamless Neural Refinement", fill=(180, 180, 180), font=font_sub)
     draw.text((x1 + 10, y_img + target_h + 14), "Bands Eliminated | Zero Edge Blur | Zero Tiling Seams", fill=(70, 230, 140), font=font_stat)
 
-    full_path = f"f"{out_dir}/{stem}_boosted_full_comparison.png"
+    full_path = f"{out_dir}/{stem}_boosted_full_comparison.png"
     canvas.save(full_path, quality=95)
     print(f"Saved full comparison to: {full_path}")
 
@@ -125,7 +125,7 @@ def main():
     draw_lift.text((x1 + 10, 52), "Clean Flat Shadows Restored Without Artifacts", fill=(180, 180, 180), font=font_sub)
     draw_lift.text((x1 + 10, y_img + target_h + 14), "Smooth Uniform Walls | Rolling Shutter Waves Completely Erased", fill=(70, 230, 140), font=font_stat)
 
-    lift_path = f"f"{out_dir}/{stem}_boosted_contrast_stretched.png"
+    lift_path = f"{out_dir}/{stem}_boosted_contrast_stretched.png"
     canvas_lift.save(lift_path, quality=95)
     print(f"Saved shadow-lifted comparison to: {lift_path}")
 
@@ -152,7 +152,7 @@ def main():
     draw_crop.text((pad * 2 + cw + 10, 52), "Clean flat wall tone, zero seam artifacts, sharp edges", fill=(180, 180, 180), font=font_sub)
     draw_crop.text((pad * 2 + cw + 10, y_img + ch + 14), "Stripes Fully Eliminated", fill=(70, 230, 140), font=font_stat)
 
-    crop_path = f"f"{out_dir}/{stem}_boosted_100pct_crop.png"
+    crop_path = f"{out_dir}/{stem}_boosted_100pct_crop.png"
     canvas_crop.save(crop_path, quality=95)
     print(f"Saved 100% crop comparison to: {crop_path}")
 
@@ -182,7 +182,7 @@ def main():
     for text in legend.get_texts():
         text.set_color('white')
 
-    plot_path = f"f"{out_dir}/{stem}_boosted_waveform_plot.png"
+    plot_path = f"{out_dir}/{stem}_boosted_waveform_plot.png"
     plt.tight_layout()
     plt.savefig(plot_path, dpi=180, facecolor=fig.get_facecolor(), edgecolor='none')
     plt.close()
