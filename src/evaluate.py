@@ -12,7 +12,7 @@ def main() -> None:
     args, unknown = parser.parse_known_args()
 
     set_seed(args.seed)
-    cmd = [sys.executable, "evaluate_debanding_suite.py", *unknown]
+    cmd = [sys.executable, "scripts/evaluate_debanding_suite.py", *unknown]
     raise SystemExit(subprocess.call(cmd))
 
 
